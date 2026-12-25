@@ -1,0 +1,7 @@
+<meta charset="utf-8"><title>일렉트론 시험</title>
+<button onclick="console.log('button')">더하기</button>
+<label><input type="checkbox" onchange="console.log('check ' + this.checked)">켜기</label>
+<input aria-label="이름" oninput="console.log('input ' + this.value)">
+<form onsubmit="console.log('sent ' + this.m.value); this.m.value = ''; return false"><input name="m" aria-label="메시지"></form>
+<div style="height:1500px"></div><button onclick="console.log('bottom')">맨 아래</button>
+<script>addEventListener('scroll', () => console.log('scroll ' + Math.round(scrollY)))</script>
