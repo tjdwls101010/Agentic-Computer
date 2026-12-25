@@ -38,7 +38,6 @@ NSString *NameOfPid(pid_t pid);
 NSString *BringForward(Element window);      // nil when the app is in front, otherwise why not
 NSString *WaitIfInFront(void);               // before keys, which need no app in front: gives way to the person only when it is
 NSString *TakePointer(void);                 // nil when the pointer may be used without bringing the app forward
-BOOL IsForward(void);
 NSString *PostInput(CGEventRef event, BOOL toProcess); // releases the event; nil when it was sent, otherwise why not
 NSString *Pause(double seconds);             // sleeps, but returns why as soon as input must stop
 void NoteAction(void);                       // before anything is done to the app from behind

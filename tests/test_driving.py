@@ -165,6 +165,10 @@ class TestAppKit:
         got = appkit.received()
         assert "drop a.front" in got and "canvas click 1 plain" in got
 
+    def test_a_window_covered_by_another_of_the_app_is_raised(self, appkit, stays):
+        appkit.do(MAIN, "size:900x600", "front", "window:둘째 창", "click:둘째 단추", MAIN, "size:460x452")
+        assert "second" in appkit.received()
+
     def test_the_size_a_window_takes(self, appkit, stays):
         out = appkit.do(MAIN, "size:700x600", "size:100x100").out
         assert "now 700x600" in out and "now 460x452, the closest the app allows" in out
@@ -304,6 +308,10 @@ class TestThePerson:
             asking.kill()
         assert process.returncode == 1 and "a macOS permission window is open (" in out and "computer 스킬 시험" in out and "it needs the person" in out, out
         assert not any(line.startswith("add") for line in swiftui.received())
+
+    def test_an_app_that_quits_in_front_leaves_the_desk_as_it_was(self, swiftui, stays):
+        assert "the app quit" in swiftui.do("hover:그리기", "key:cmd+q").out
+        swiftui.start()
 
     def test_a_failure_puts_things_back(self, swiftui, stays):
         out = swiftui.do("hover:올려 보기", "press:없는 것", status=1).out

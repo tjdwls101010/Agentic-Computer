@@ -2,31 +2,37 @@
 #import <pthread.h>
 #import <stdatomic.h>
 
-static const double kQuiet = 1, kLongestWait = 5, kLongestInFront = 15;
+static const double kQuiet = 1, kLongestWait = 5, kLongestInFront = 15, kReactsWithin = 3;
 
+/// How far the desk is ours at the moment.
+typedef enum {
+    Behind,      // not at all: the app is left where it is, and gets keys at most
+    PointerOnly, // the pointer, while the person's app stays in front
+    InFront,     // the app is in front and gets real input
+} Hold;
+
+// Everything below is shared between the thread that carries out requests and the ones that end the call, and is only touched with the lock held, but for the two flags.
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static atomic_bool givingUp;
 static atomic_bool arriving; // the app is being brought forward right now
-static BOOL active;        // input is being sent to whatever is in front, so the person must not have moved on
-static BOOL forward;       // the target app was brought forward, or was in front already
-static BOOL movedOn;       // the person went to another app; from then on nothing is put back
-static pid_t previous;     // the app to put back; 0 when the target was in front already
-static pid_t expected;     // the app that must still be in front for input to go out
+static Hold hold;
+static BOOL movedOn;         // the person went to another app; from then on nothing is put back
+static pid_t personsApp;     // what to put back; 0 when the target was in front by the person's own choice
 static double since;
-static pid_t lastOther;    // the app last seen in front that is not the target
-static double lastAction;  // when the target was last made to do something from behind
+static pid_t lastOther;      // the app last seen in front while the target was behind
+static double lastAction;    // when the target was last made to do something from behind
 static BOOL pointerTaken;
 static CGPoint pointerBefore;
 static int heldButton = -1;
 static NSMutableDictionary<NSNumber *, NSNumber *> *heldKeys; // key code -> sent to the process only
 static dispatch_source_t limit;
 static void (^limitHandler)(Reply *);
+static Element raised;
 
 static double Now(void) { return CFAbsoluteTimeGetCurrent(); }
 
 void SetGivingUp(void) { atomic_store(&givingUp, true); }
 BOOL GivingUp(void) { return atomic_load(&givingUp); }
-BOOL IsForward(void) { return active && forward; }
 void OnLimit(void (^handler)(Reply *)) { limitHandler = handler; }
 
 pid_t FrontmostPid(void) {
@@ -66,32 +72,54 @@ static void WaitForAPause(void) {
     while (!GivingUp() && Now() - start < kLongestWait && CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGAnyInputEventType) < kQuiet) usleep(50000);
 }
 
-static NSString *Moved(pid_t to) { return [NSString stringWithFormat:@"the user switched to %@", NameOfPid(to)]; }
-
-static void StartLimit(void);
-
-/// With the lock held. The target came to the front while something else was expected there, by itself and not through the person: from now on it is as if it had been brought forward.
-static void TakeOver(pid_t from) {
-    active = forward = YES;
-    expected = TargetPid;
-    previous = from;
-    since = Now();
-    StartLimit();
+static void EndLimit(void) {
+    if (limit) dispatch_source_cancel(limit);
+    limit = nil;
 }
 
-/// With the lock held: why no more input may go out, or nil.
-static NSString *WhyNot(void) {
-    if (GivingUp()) return @"stopped";
-    if (movedOn) return @"the user switched to another app";
-    if (!active) return nil;
+static void HoldInFront(pid_t putBack) {
+    hold = InFront;
+    personsApp = putBack;
+    since = Now();
+    EndLimit();
+    if (!putBack || GivingUp()) return;
+    limit = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0));
+    dispatch_source_set_timer(limit, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kLongestInFront * NSEC_PER_SEC)), DISPATCH_TIME_FOREVER, 50 * NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(limit, ^{
+        SetGivingUp();
+        Reply *after = GoBack();
+        if (limitHandler) limitHandler(after);
+    });
+    dispatch_resume(limit);
+}
+
+/// Some apps come to the front by themselves when something in them is pressed. Typing is no sign that the person went there: they may well be typing in the app they were in.
+static BOOL CameByItself(void) {
+    double ago = Now() - lastAction;
+    if (!lastAction || ago > kReactsWithin) return NO;
+    BOOL clicked = CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGEventLeftMouseDown) < ago;
+    return !(clicked && PointerIsOverTargetOrDock());
+}
+
+/// The one place that judges who is in front. It brings the state in line with that, and says why no more input may go out, or nil. Called with the lock held.
+static NSString *Check(void) {
     pid_t now = FrontmostPid();
     // Dragging a file in starts from a window of this process, which macOS can count as the app in front for that moment.
-    if (now == expected || now == getpid()) return nil;
-    if (now == TargetPid && !forward) { // it came forward for what was dropped on it
-        TakeOver(expected);
-        return nil;
+    if (!movedOn && now != getpid()) {
+        if (hold == Behind && now != TargetPid) {
+            lastOther = now;
+        } else if (hold == Behind && lastOther) {
+            if (CameByItself()) HoldInFront(lastOther);
+            lastOther = 0;
+        } else if (hold == PointerOnly && now == TargetPid) {
+            HoldInFront(personsApp); // it came forward for what was dropped on it
+        } else if ((hold == PointerOnly && now != personsApp) || (hold == InFront && now != TargetPid)) {
+            if (hold == InFront && kill(TargetPid, 0) != 0) return @"the app quit";
+            movedOn = YES;
+            return [NSString stringWithFormat:@"the user switched to %@", NameOfPid(now)];
+        }
     }
-    return Moved(now);
+    return GivingUp() ? @"stopped" : movedOn ? @"the user switched to another app" : nil;
 }
 
 /// Lets go of whatever is still pressed. A button or key left down would act on the next thing the person touches.
@@ -114,111 +142,88 @@ static void LetGo(void) {
     [heldKeys removeAllObjects];
 }
 
-/// Whether input is already allowed, and if so why it no longer is.
-static BOOL AlreadyActive(BOOL needsForward, NSString **why) {
+void NoteAction(void) {
     pthread_mutex_lock(&lock);
-    BOOL is = active && (forward || !needsForward);
-    *why = WhyNot();
+    lastAction = Now();
     pthread_mutex_unlock(&lock);
-    return is || *why;
 }
 
-NSString *TakePointer(void) {
-    NSString *why;
-    if (AlreadyActive(NO, &why)) return why;
-    WaitForAPause();
+void NoteLaunch(pid_t inFront) {
     pthread_mutex_lock(&lock);
-    if (!GivingUp()) {
-        active = YES;
-        expected = FrontmostPid();
-        forward = expected == TargetPid;
-    }
-    why = WhyNot();
+    lastOther = inFront;
+    lastAction = Now();
+    pthread_mutex_unlock(&lock);
+}
+
+void NoticeArrival(void) {
+    pthread_mutex_lock(&lock);
+    Check();
+    pthread_mutex_unlock(&lock);
+}
+
+/// Waits for a pause in the person's input when none was waited for yet; then calls take, with the lock held, unless input may not go out.
+static NSString *AfterAPause(BOOL (^needed)(void), void (^take)(void)) {
+    pthread_mutex_lock(&lock);
+    NSString *why = Check();
+    BOOL wait = !why && hold == Behind && needed();
+    pthread_mutex_unlock(&lock);
+    if (wait) WaitForAPause();
+    pthread_mutex_lock(&lock);
+    why = Check(); // the person may have used the pause to go elsewhere
+    if (!why && needed()) take();
     pthread_mutex_unlock(&lock);
     return why;
 }
 
-static void StartLimit(void) {
-    limit = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0));
-    dispatch_source_set_timer(limit, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kLongestInFront * NSEC_PER_SEC)), DISPATCH_TIME_FOREVER, 50 * NSEC_PER_MSEC);
-    dispatch_source_set_event_handler(limit, ^{
-        SetGivingUp();
-        Reply *after = GoBack();
-        if (limitHandler) limitHandler(after);
-    });
-    dispatch_resume(limit);
-}
-
-void NoteAction(void) { lastAction = Now(); }
-
-void NoteLaunch(pid_t inFront) {
-    lastOther = inFront;
-    lastAction = Now();
-}
-
-/// Some apps come to the front by themselves when something in them is pressed. That is undone like coming forward on purpose, unless the person clicked their way there. Typing says nothing: they may well be typing in the app they were in.
-void NoticeArrival(void) {
-    pthread_mutex_lock(&lock);
-    pid_t now = FrontmostPid();
-    if (now != TargetPid) {
-        if (now != getpid()) lastOther = now;
-    } else if (!active && lastOther && !GivingUp()) {
-        BOOL clicked = CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGEventLeftMouseDown) < Now() - lastAction;
-        if (lastAction && !(clicked && PointerIsOverTargetOrDock())) TakeOver(lastOther);
-        lastOther = 0;
-    }
-    pthread_mutex_unlock(&lock);
-}
-
 NSString *WaitIfInFront(void) {
-    if (FrontmostPid() != TargetPid || IsForward()) return nil;
-    WaitForAPause();
-    // The person may have used the pause to go elsewhere; then the app is behind again, and stays there.
-    return FrontmostPid() == TargetPid ? BringForward(nil) : nil;
+    return AfterAPause(^{ return (BOOL)(hold == Behind && FrontmostPid() == TargetPid); }, ^{ HoldInFront(0); });
+}
+
+NSString *TakePointer(void) {
+    return AfterAPause(^{ return (BOOL)(hold == Behind); }, ^{
+        pid_t now = FrontmostPid();
+        if (now == TargetPid) {
+            HoldInFront(0);
+        } else {
+            hold = PointerOnly;
+            personsApp = now;
+        }
+    });
 }
 
 NSString *BringForward(Element window) {
-    NSString *why;
-    if (AlreadyActive(YES, &why)) return why;
-    if (!active) WaitForAPause();
-    pthread_mutex_lock(&lock);
-    if (GivingUp()) {
-        pthread_mutex_unlock(&lock);
-        return @"stopped";
-    }
-    pid_t now = FrontmostPid();
-    BOOL there = now == TargetPid;
-    active = forward = YES;
-    expected = TargetPid;
-    since = Now();
-    if (!there) {
-        previous = now;
-        atomic_store(&arriving, true);
-        StartLimit();
-    }
-    pthread_mutex_unlock(&lock);
-    if (there) return nil;
+    __block BOOL bring = NO;
+    NSString *why = AfterAPause(^{ return (BOOL)(hold != InFront); }, ^{
+        pid_t now = FrontmostPid();
+        bring = now != TargetPid;
+        if (bring) atomic_store(&arriving, true);
+        HoldInFront(!bring ? 0 : hold == PointerOnly ? personsApp : now);
+    });
+    if (why) return why;
 
     // Without the lock, because an app that does not answer can hold these up, and ending the call must not wait for them.
-    PutInFront(TargetPid, YES);
-    // macOS counts the app as in front before the app itself has taken notice, and until then it can swallow a click.
-    for (double end = Now() + 0.5; Now() < end && !GivingUp() && ![Attribute(TargetApp(), @"AXFrontmost") isEqual:@YES];) usleep(20000);
-    if (window && !GivingUp()) {
+    if (bring) {
+        PutInFront(TargetPid, YES);
+        // macOS counts the app as in front before the app itself has taken notice, and until then it can swallow a click.
+        for (double end = Now() + 0.5; Now() < end && !GivingUp() && ![Attribute(TargetApp(), @"AXFrontmost") isEqual:@YES];) usleep(20000);
+    }
+    if (window && ![window isEqual:raised] && !GivingUp()) {
         AXUIElementSetMessagingTimeout(REF(window), 0.5);
         AXUIElementPerformAction(REF(window), kAXRaiseAction);
         AXUIElementSetAttributeValue(REF(window), kAXMainAttribute, kCFBooleanTrue);
         AXUIElementSetMessagingTimeout(REF(window), 0);
+        raised = window;
+        bring = YES;
     }
-    if (!GivingUp()) usleep(120000);
+    if (bring && !GivingUp()) usleep(120000);
     pthread_mutex_lock(&lock);
     if (GivingUp()) {
         why = @"stopped";
-    } else if (FrontmostPid() != TargetPid) {
+    } else if (bring && FrontmostPid() != TargetPid) {
         why = @"could not bring the app forward";
-        active = forward = NO;
-        previous = 0;
-        dispatch_source_cancel(limit);
-        limit = nil;
+        hold = Behind;
+        lastOther = 0;
+        EndLimit();
     }
     pthread_mutex_unlock(&lock);
     atomic_store(&arriving, false);
@@ -229,11 +234,10 @@ static BOOL IsPointerEvent(CGEventType type) { return type != kCGEventKeyDown &&
 
 NSString *PostInput(CGEventRef event, BOOL toProcess) {
     pthread_mutex_lock(&lock);
-    NSString *why = WhyNot();
+    NSString *why = Check();
     CGEventType type = CGEventGetType(event);
     if (why) {
         LetGo();
-        if (!GivingUp()) movedOn = YES;
     } else {
         if (IsPointerEvent(type) && !pointerTaken) {
             CGEventRef here = CGEventCreate(NULL);
@@ -259,11 +263,8 @@ NSString *Pause(double seconds) {
     double end = Now() + seconds;
     while (Now() < end) {
         pthread_mutex_lock(&lock);
-        NSString *why = WhyNot();
-        if (why) {
-            LetGo();
-            if (!GivingUp()) movedOn = YES;
-        }
+        NSString *why = Check();
+        if (why) LetGo();
         pthread_mutex_unlock(&lock);
         if (why) return why;
         usleep((useconds_t)(MIN(0.05, MAX(0, end - Now())) * 1e6));
@@ -277,26 +278,22 @@ Reply *GoBack(void) {
     for (int i = 0; i < 150 && atomic_load(&arriving); i++) usleep(10000);
     pthread_mutex_lock(&lock);
     LetGo();
-    if (limit) dispatch_source_cancel(limit);
-    limit = nil;
+    Check(); // the target may have come forward, or the person gone elsewhere, only now
+    EndLimit();
     NSMutableDictionary *reply = [NSMutableDictionary dictionary];
-    if (active) {
-        (void)WhyNot(); // the target may have come forward only now
-        pid_t now = FrontmostPid();
-        BOOL targetGone = kill(TargetPid, 0) != 0;
-        BOOL theirs = movedOn || (now != expected && now != getpid() && !targetGone);
-        if (pointerTaken && !theirs) CGWarpMouseCursorPosition(pointerBefore);
-        if (previous) {
-            if (!theirs) PutInFront(previous, NO);
-            reply[@"in_front_for"] = @(Now() - since);
-            reply[@"front_now"] = NameOfPid(FrontmostPid());
-            reply[@"moved_on"] = @(theirs);
-        } else if (!theirs && now == getpid()) {
-            PutInFront(expected, NO);
-        }
-        active = forward = pointerTaken = movedOn = NO;
-        previous = 0;
+    if (pointerTaken && !movedOn) CGWarpMouseCursorPosition(pointerBefore);
+    if (personsApp && hold == InFront) {
+        if (!movedOn) PutInFront(personsApp, NO);
+        reply[@"in_front_for"] = @(Now() - since);
+        reply[@"front_now"] = NameOfPid(FrontmostPid());
+        reply[@"moved_on"] = @(movedOn);
+    } else if (personsApp && FrontmostPid() == getpid()) {
+        PutInFront(personsApp, NO);
     }
+    hold = Behind;
+    pointerTaken = movedOn = NO;
+    personsApp = 0;
+    lastOther = 0;
     pthread_mutex_unlock(&lock);
     return reply;
 }

@@ -89,7 +89,7 @@ class Bed:
         self.log.write_text("")
         self.mark = 0
         front = desk("front")
-        subprocess.run(command, check=True)
+        wait_until(lambda: subprocess.run(command, capture_output=True).returncode == 0)  # refused while the last one is still on its way out
         wait_until(lambda: self.pid and shows in run("see", self.path).out, 30)
         if int(desk("front")) == self.pid:
             desk("activate", front)

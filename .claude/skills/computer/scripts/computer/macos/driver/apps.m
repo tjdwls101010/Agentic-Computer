@@ -66,6 +66,7 @@ Reply *LaunchApp(NSString *path) {
     if (!started) return Failure(problem);
     for (int i = 0; i < 200 && !started.finishedLaunching && !started.terminated; i++) usleep(50000);
     if (started.terminated) return Failure(@"it quit while starting");
+    NoteAction(); // some apps put themselves in front once they have started
     return @{@"app": Facts(started)};
 }
 
