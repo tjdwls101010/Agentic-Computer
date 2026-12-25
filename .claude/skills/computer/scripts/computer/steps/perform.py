@@ -172,7 +172,7 @@ class Performer:
             return None if "disabled" in item.states else item
         try:
             item = look()
-        except Refused:
+        except NotFound:
             item = None
         if not item:
             self.forward()
@@ -188,8 +188,7 @@ class Performer:
     doubleclick = rightclick = hover = drag = longpress = pinch = rotate = click
 
     def type(self, text: str) -> str:
-        if self.mac.ignores_keys_behind and "\n" in text:
-            # This cannot be tried from behind first: after a Return, nothing shows whether it arrived.
+        if self.mac.ignores_keys_behind:
             self.forward()
         field = self.mac.focused()
         readable = field is not None and field.role in TEXT_FIELDS and not isinstance(field.value, float | int) and "\n" not in text
@@ -199,10 +198,15 @@ class Performer:
         before = field.value or ""
         if self._soon(lambda: self._value(field) != before, TAKES_TEXT):
             return "typed"
+        if "secure" in field.states:
+            return "sent, not confirmed (what it holds cannot be read)"
         if self.in_front or self.mac.screen().front:
             raise Refused(f"the focused {Node(field, None).label()} did not change")
         self.forward()
-        self.mac.focus(field.id)
+        try:
+            self.mac.focus(field.id)
+        except Refused:
+            pass  # it had the focus already
         self.mac.pause(0.1)
         # Once more only if nothing arrived meanwhile, or the text would be there twice.
         if self._value(field) == before:
@@ -299,8 +303,9 @@ class Performer:
         self.mac.press(node.id)
 
         def items():
-            now = next((other for other in self.view().nodes if other.id == node.id), None)
-            return [below for below in now.below() if below.role == "MenuItem" and below.name] if now else []
+            nodes = [other for other in self.view().nodes if other.role == "MenuItem" and other.name]
+            own = [item for item in nodes if any(above.id == node.id for above in item.ancestors())]
+            return own or nodes  # some buttons open their menu apart from themselves
         offered = self._again(1.0, items)
         chosen = next((item for item in offered if plain(item.name) == plain(value)), None)
         if not chosen or chosen.has("disabled"):
@@ -309,6 +314,8 @@ class Performer:
             raise Refused(f'it does not offer "{value}"; it offers: ' + " | ".join(item.name + (" (disabled)" if item.has("disabled") else "") for item in offered))
         self.mac.press(chosen.id)
         self._menu_closed(chosen)
+        if node.role == "PopUpButton" and not self._soon(lambda: plain(Node(self.mac.look(node.id), None).value) == plain(value), 1.0):
+            raise Refused(f'"{chosen.name}" was chosen, but it now reads "{Node(self.mac.look(node.id), None).value}"')
         return "set"
 
     def point(self, kind: str, targets: list, modifiers=frozenset(), amount: float = 0) -> str:

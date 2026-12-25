@@ -148,7 +148,11 @@ class _Run:
             if step.verb == "wait":
                 return self._wait(step, began)
             if step.verb in ("see", "menus"):
-                lines = self._view().text(**step.arguments) if step.verb == "see" else self.performer.menus(**step.arguments)
+                if step.verb == "see":
+                    self.last = self._view()  # what it shows is not the next step's doing
+                    lines = self.last.text(**step.arguments)
+                else:
+                    lines = self.performer.menus(**step.arguments)
                 self.say(step.text)
                 for line in shorten(lines, MOST_LINES + 10, "narrow it with menus:NAME or see:FILTER"):
                     self.say("  " + line)

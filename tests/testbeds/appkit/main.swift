@@ -8,6 +8,7 @@ final class DropView: NSView {
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         let files = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self]) as? [URL] ?? []
         log("drop \(files.map(\.lastPathComponent).joined(separator: ","))")
+        if files.first?.pathExtension == "front" { NSApp.activate(ignoringOtherApps: true) }
         return true
     }
     override func isAccessibilityElement() -> Bool { true }

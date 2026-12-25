@@ -6,7 +6,7 @@ from pathlib import Path
 
 SOURCE = Path(__file__).parent / "driver"
 DATA = Path(__file__).parents[3] / "data"
-COMMAND = ["/usr/bin/clang", "-fobjc-arc", "-O2", "-framework", "Cocoa", "-framework", "ImageIO"]
+COMMAND = ["/usr/bin/clang", "-fobjc-arc", "-O2", "-framework", "Cocoa", "-framework", "ImageIO", "-sectcreate", "__TEXT", "__info_plist", "Info.plist"]
 
 
 class BuildError(Exception):
@@ -14,7 +14,7 @@ class BuildError(Exception):
 
 
 def driver() -> Path:
-    files = sorted([*SOURCE.glob("*.m"), *SOURCE.glob("*.h")])
+    files = sorted(file for file in SOURCE.iterdir() if file.suffix in (".m", ".h", ".plist"))
     digest = hashlib.sha256(" ".join(COMMAND).encode())
     for file in files:
         digest.update(file.name.encode() + b"\0" + file.read_bytes() + b"\0")
@@ -27,7 +27,7 @@ def driver() -> Path:
     partial = DATA / f"partial-{os.getpid()}"
     try:
         DATA.mkdir(parents=True, exist_ok=True)
-        made = subprocess.run([*COMMAND, "-o", str(partial), *(str(file) for file in files if file.suffix == ".m")], capture_output=True, text=True)
+        made = subprocess.run([*COMMAND, "-o", str(partial), *(str(file) for file in files if file.suffix == ".m")], cwd=SOURCE, capture_output=True, text=True)
         if made.returncode != 0:
             raise BuildError(f"the helper did not compile:\n{made.stderr.strip()}")
         os.replace(partial, ready)

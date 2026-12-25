@@ -58,7 +58,11 @@ NSString *PlainText(id value) {
 static BOOL ReadRect(id position, id size, CGRect *frame) {
     *frame = CGRectZero;
     if (!position || !size || CFGetTypeID((__bridge CFTypeRef)position) != AXValueGetTypeID() || CFGetTypeID((__bridge CFTypeRef)size) != AXValueGetTypeID()) return NO;
-    return AXValueGetValue((__bridge AXValueRef)position, kAXValueCGPointType, &frame->origin) && AXValueGetValue((__bridge AXValueRef)size, kAXValueCGSizeType, &frame->size);
+    if (!AXValueGetValue((__bridge AXValueRef)position, kAXValueCGPointType, &frame->origin) || !AXValueGetValue((__bridge AXValueRef)size, kAXValueCGSizeType, &frame->size)) return NO;
+    // A view that was never laid out can report numbers that are none, which JSON cannot carry.
+    if (isfinite(frame->origin.x) && isfinite(frame->origin.y) && isfinite(frame->size.width) && isfinite(frame->size.height)) return YES;
+    *frame = CGRectZero;
+    return NO;
 }
 
 CGRect FrameOf(Element element) {
@@ -352,7 +356,7 @@ static Reply *ScrollBars(Element area) {
         BOOL vertical = [axis isEqual:@"vertical"];
         Element bar = Attribute(area, vertical ? @"AXVerticalScrollBar" : @"AXHorizontalScrollBar");
         id at = Attribute(bar, @"AXValue");
-        if (![at isKindOfClass:NSNumber.class] || !CanWrite(bar, @"AXValue")) continue;
+        if (![at isKindOfClass:NSNumber.class] || !isfinite([at doubleValue]) || !CanWrite(bar, @"AXValue")) continue;
         double shown = vertical ? view.height : view.width, whole = vertical ? content.height : content.width;
         bars[axis] = @{@"at": at, @"page": @(whole > shown && shown > 0 ? shown / (whole - shown) : 0)};
     }

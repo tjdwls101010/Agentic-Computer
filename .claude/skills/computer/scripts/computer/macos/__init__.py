@@ -15,7 +15,7 @@ from .build import BuildError, driver as _driver
 SANDBOX_HINT = "If this shell runs in a sandbox, that can be the cause: the command needs to run outside it."
 
 _KEY_CODES = {
-    "return": 36, "enter": 36, "tab": 48, "space": 49, "delete": 51, "backspace": 51, "forwarddelete": 117, "escape": 53, "esc": 53,
+    "return": 36, "tab": 48, "space": 49, "delete": 51, "forwarddelete": 117, "escape": 53,
     "left": 123, "right": 124, "down": 125, "up": 126, "home": 115, "end": 119, "pageup": 116, "pagedown": 121,
     "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100, "f9": 101, "f10": 109, "f11": 103, "f12": 111,
 }
@@ -305,7 +305,8 @@ class Mac:
         except OSError:
             pass
         while line := self._line():
-            last = json.loads(line)
+            if "stopped" in (reply := json.loads(line)):  # a reply to an interrupted request can come before or after it
+                last = reply
         self._process.stdout.close()
         self._process.wait()
         return _back(last)
@@ -333,6 +334,8 @@ class Mac:
         reply = json.loads(line)
         if reply.get("stopped") == "limit":
             raise OutOfTime(_back(reply))
+        if "stopped" in reply:
+            raise Refused(f"the helper was ended from outside ({reply['stopped']})")
         return reply
 
     def _line(self) -> bytes:

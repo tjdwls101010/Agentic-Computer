@@ -19,14 +19,23 @@ _NEVER_SHOWN = frozenset({"ValueIndicator", "Column", "ScrollBar"})
 _NAMED_BY_TEXT = CONTROLS - TEXT_FIELDS | {"Cell"}
 
 
+# Characters that look the same as the ones people and models write.
+_LOOKALIKES = str.maketrans({"\n": "⏎", "\u2010": "-", "\u2011": "-", "\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"', "\u00a0": " ", "\u2009": " ", "\u202f": " "})
+_INVISIBLE = re.compile("[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
+
+
 def plain(text: str) -> str:
     """The form in which two names count as the same."""
-    text = unicodedata.normalize("NFC", text).replace("\n", "⏎").strip().casefold()
+    text = _INVISIBLE.sub("", unicodedata.normalize("NFC", text).translate(_LOOKALIKES)).strip().casefold()
     return re.sub(r"\s*(…|\.\.\.)$", "", text)
 
 
+def _one_line(text: str) -> str:
+    return text.replace("\n", "⏎")
+
+
 def cut(text: str) -> str:
-    text = text.replace("\n", "⏎")
+    text = _one_line(text)
     return text if len(text) <= LONGEST_TEXT else f"{text[:LONGEST_TEXT]}… ({len(text)} characters)"
 
 
@@ -74,9 +83,16 @@ class Node:
             yield child
             yield from child.below()
 
+    def states(self) -> list[str]:
+        """The ones worth saying: every cell of a table claims the focus, and a password field looks like any other."""
+        states = [state for state in self.element.states if state != "secure" and not (state == "focused" and self.role in ("Cell", "Window"))]
+        return [*states, self.element.mark] if self.element.mark else states
+
     def label(self) -> str:
         """How a step can name it."""
-        return f'{self.role} "{cut(self.name)}"' if self.name else f"{self.role}#{self.number}" if self.number else self.role
+        if len(self.name) > LONGEST_TEXT:
+            return f'{self.role} "{_one_line(self.name[:LONGEST_TEXT])}…" ({len(self.name)} characters)'
+        return f'{self.role} "{_one_line(self.name)}"' if self.name else f"{self.role}#{self.number}" if self.number else self.role
 
     def line(self, whole: bool = False, value: str | None = None) -> str:
         parts = [self.label()]
@@ -84,17 +100,21 @@ class Node:
             value = self.value if whole else cut(self.value)
         if value and value != self.name:
             parts.append(f"= {value}")
-        states = [state for state in self.element.states if state != "secure" and not (state == "focused" and self.role in ("Cell", "Window"))]
-        if self.element.mark:
-            states.append(self.element.mark)
-        parts.extend(f"({state})" for state in states)
+        parts.extend(f"({state})" for state in self.states())
         if self.element.unread:
             parts.append(f"({self.element.unread} more rows are not on screen; scroll to read them)")
         return " ".join(parts)
 
     def key(self) -> tuple:
         """What must stay the same for the element not to count as changed. Its number is left out: one button more would renumber all that follow."""
-        return self.role, self.name, self.value, self.element.states, self.element.mark
+        return self.role, self.name, self.value, *self.states(), self.element.unread
+
+
+def _is_label_field(node: Node) -> bool:
+    """A field that only holds a row's text. It has no name, or the one of the whole table."""
+    if node.role != "TextField" or not node.value or not any(above.role == "Row" for above in node.ancestors()):
+        return False
+    return not node.name or any(above.name == node.name for above in node.ancestors())
 
 
 class View:
@@ -121,11 +141,14 @@ class View:
 
     @staticmethod
     def _name_by_its_text(node: Node) -> None:
-        """A row or button without a name of its own goes by the only text in it."""
+        """A row or button without a name of its own goes by the only text in it. Older tables keep that text in a nameless field."""
         if node.name or node.role not in _NAMED_BY_TEXT:
             return
         texts = []
         for inner in node.below():
+            if _is_label_field(inner):
+                texts.append(inner.value)
+                continue
             if inner.role in CONTROLS:
                 return
             if inner.role == "text" and inner.name.strip():
@@ -140,6 +163,8 @@ class View:
         if node.role == "text" or (node.role == "Cell" and node.name):
             holder = next((above for above in node.ancestors() if above.name), None)
             return bool(node.name.strip()) and not (holder and plain(holder.name) == plain(node.name))
+        if _is_label_field(node):
+            return next(above for above in node.ancestors() if above.role == "Row").name != node.value
         if node.role == "MenuItem" and not node.name:
             return False  # a separator
         return bool(node.name) or bool(node.value) or node.role in _SHOWN_UNNAMED

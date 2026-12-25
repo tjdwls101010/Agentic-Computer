@@ -44,7 +44,8 @@ Reply *CaptureWindow(NSString *path, NSNumber *chosenWindow) {
     Element window = CurrentWindow(chosenWindow);
     CGWindowID base = window ? WindowNumberOf(window) : 0;
     NSMutableSet *others = [NSMutableSet set];
-    for (Element each in (NSArray *)Attribute(TargetApp(), @"AXWindows")) if (![each isEqual:window] && PlainText(Attribute(each, @"AXTitle")).length) [others addObject:@(WindowNumberOf(each))];
+    id windows = Attribute(TargetApp(), @"AXWindows");
+    for (Element each in [windows isKindOfClass:NSArray.class] ? windows : @[]) if (![each isEqual:window] && PlainText(Attribute(each, @"AXTitle")).length) [others addObject:@(WindowNumberOf(each))];
     NSMutableArray *parts = [NSMutableArray array];
     int missed = 0;
     if (base) {

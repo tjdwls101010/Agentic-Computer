@@ -5,6 +5,7 @@
 """The command surface: which steps exist, how each is written, help and exit codes. What a step does is in computer.steps."""
 import argparse
 import difflib
+import os
 import re
 import signal
 import sys
@@ -19,7 +20,7 @@ STEPS = [
     (("press",), "press:NAME", "press a control; select a row; clicks with the pointer if it takes no press"),
     (("menu",), "menu:View > Zoom In", "choose a menu item"),
     (("type",), "type:TEXT", "enter characters where the focus is, whatever the input source; \\n is Return, \\\\ a backslash; one character at a time, so undo can take them back in other portions than a person's typing"),
-    (("key",), "key:cmd+z  key:return", "send a key, with cmd shift alt ctrl in front of it; named keys: {keys}"),
+    (("key",), "key:cmd+z  key:return", "send a key, with cmd shift alt ctrl in front of it; named keys: {keys}; delete is the backspace key"),
     (("focus", "set"), "focus:NAME  set:NAME=VALUE", "give the focus; put a value in directly. Checkboxes and switches take 1 or 0 and are left alone when they already read so; a popup button takes one of its items"),
     (("click", "doubleclick", "rightclick", "hover"), "click:NAME  doubleclick:  rightclick:  hover:", "the real pointer, on a NAME or on X,Y counted from the window's top left; cmd+click: and the like hold cmd shift alt ctrl"),
     (("drag",), "drag:FROM->TO", "drag, through more points with drag:A->B->C; each a NAME or X,Y; takes cmd+ and the like too"),
@@ -76,7 +77,7 @@ class BadStep(Exception):
 
 
 def _step_help() -> str:
-    keys = " ".join(sorted(steps.KEY_NAMES - {"enter", "esc", "delete"}, key=lambda key: (len(key) > 1 and key[0] == "f" and key[1:].isdigit(), len(key), key)))
+    keys = " ".join(sorted(steps.KEY_NAMES, key=lambda key: (len(key) > 1 and key[0] == "f" and key[1:].isdigit(), len(key), key)))
     return "\n".join(f"  {form}\n      {meaning.replace('{keys}', keys)}" for _, form, meaning in STEPS)
 
 
@@ -109,7 +110,7 @@ def _key(argument: str) -> tuple[str, frozenset[str]]:
     modifiers = [{"option": "alt", "control": "ctrl", "command": "cmd"}.get(each.strip(), each.strip()) for each in modifiers if each.strip()]
     if unknown := [each for each in modifiers if each not in steps.MODIFIERS]:
         raise BadStep(f'"{unknown[0]}" is no modifier; there are {" ".join(steps.MODIFIERS)}')
-    name = name.strip()
+    name = {"enter": "return", "esc": "escape", "backspace": "delete"}.get(name.strip(), name.strip())
     if name not in steps.KEY_NAMES and name not in steps.CHARACTER_KEYS:
         raise BadStep(f'"{name}" is no key; type:TEXT enters characters, and named keys are in do --help')
     return name, frozenset(modifiers)
@@ -234,7 +235,11 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _say(line: str) -> None:
-    print(line, flush=True)
+    try:
+        print(line, flush=True)
+    except BrokenPipeError:
+        # Whoever read the output has had enough of it, which is no reason to leave the steps half done.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
 
 
 def _interrupt(number, _frame) -> None:

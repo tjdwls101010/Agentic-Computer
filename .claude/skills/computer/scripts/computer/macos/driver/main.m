@@ -80,7 +80,13 @@ int main(void) {
             ssize_t length;
             while ((length = getline(&line, &room, stdin)) > 0) {
                 NSDictionary *request = [NSJSONSerialization JSONObjectWithData:[NSData dataWithBytes:line length:length] options:0 error:nil];
-                dispatch_async(work, ^{ @autoreleasepool { Say([request isKindOfClass:NSDictionary.class] ? Answer(request) : Failure(@"not a request")); } });
+                dispatch_async(work, ^{
+                    @autoreleasepool {
+                        Reply *reply = [request isKindOfClass:NSDictionary.class] ? Answer(request) : Failure(@"not a request");
+                        // Once the call is being ended, the line that says so is the only one left to say.
+                        if (!GivingUp()) Say(reply);
+                    }
+                });
             }
             dispatch_async(watch, ^{ Finish(@"closed"); });
         }];

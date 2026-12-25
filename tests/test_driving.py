@@ -85,7 +85,7 @@ class TestSwiftUI:
     def test_the_pointer_presses_only_what_was_named(self, swiftui, stays):
         """Row 6 of the list is scrolled out of its frame, over other controls."""
         swiftui.do("click:줄 6")
-        assert [line for line in swiftui.received() if not line.startswith("event") and "active" not in line] == ["row 6"]
+        assert [line for line in swiftui.received() if not line.startswith(("event", "hover")) and "active" not in line] == ["row 6"]
         assert "outside" in swiftui.do("click:2000,20", status=1).out or not swiftui.received()
         swiftui.do("scroll:긴 목록=top")
 
@@ -110,6 +110,7 @@ class TestSwiftUI:
         opened = swiftui.do("icon#1")
         assert "막대 항목" in opened.out and "a menu is still open" in opened.out
         swiftui.do("press:막대 항목")
+        swiftui.do("icon#1", "key:escape", "wait:!막대 항목")
         swiftui.do("icon#2", "press:막대 창 단추", "icon#2")
         got = swiftui.received()
         assert [line for line in got if line.startswith("icon")] == ["icon menu", "icon window"] and "active" not in got
@@ -157,6 +158,13 @@ class TestAppKit:
         assert [unicodedata.normalize("NFC", line) for line in appkit.received() if line.startswith("drop")] == ["drop 떨어뜨릴 것.txt"]
         assert "did not take" in appkit.do(MAIN, f"drop:{file}->그림판", status=1).out
 
+    def test_an_app_that_comes_forward_for_a_dropped_file_goes_back(self, appkit, stays, tmp_path):
+        file = tmp_path / "a.front"
+        file.write_text("글")
+        appkit.do(MAIN, f"drop:{file}->놓는 곳", "click:그림판")
+        got = appkit.received()
+        assert "drop a.front" in got and "canvas click 1 plain" in got
+
     def test_the_size_a_window_takes(self, appkit, stays):
         out = appkit.do(MAIN, "size:700x600", "size:100x100").out
         assert "now 700x600" in out and "now 460x452, the closest the app allows" in out
@@ -170,7 +178,7 @@ class TestAppKit:
 
     def test_a_modal_alert_is_raised_once(self, appkit, stays):
         out = appkit.do(MAIN, "press:경고 띄우기", "press:알겠음").out
-        assert "did not answer" in out and appkit.received() == ["alert", "alert closed"]
+        assert "did not answer" in out and [line for line in appkit.received() if line.startswith("alert")] == ["alert", "alert closed"]
 
     def test_an_app_that_puts_itself_in_front_goes_back(self, appkit, stays):
         out = appkit.do(MAIN, "press:나서기", "wait:0.3").out
@@ -183,17 +191,18 @@ class TestAppKit:
         assert [line for line in got if line.startswith("late")] == ["late a", "late ab"] and [line for line in got if line.startswith("sent")] == ["sent 안녕"]
 
 
-class TestElectron:
-    @pytest.fixture(scope="class")
-    def electron(self):
-        bed = ElectronBed()
-        try:
-            bed.build()
-        except (OSError, subprocess.SubprocessError) as problem:
-            pytest.skip(f"the electron package could not be fetched: {problem}")
-        yield bed.start()
-        bed.quit()
+@pytest.fixture(scope="module")
+def electron():
+    bed = ElectronBed()
+    try:
+        bed.build()
+    except (OSError, subprocess.SubprocessError) as problem:
+        pytest.skip(f"the electron package could not be fetched: {problem}")
+    yield bed.start()
+    bed.quit()
 
+
+class TestElectron:
     def test_from_behind(self, electron, stays):
         electron.do("press:더하기", "set:켜기=1", "set:켜기=1")
         assert electron.received() == ["button", "check true"]
@@ -209,8 +218,35 @@ class TestElectron:
         assert any(line.startswith("scroll ") for line in got) and got[-1] in ("bottom", "inactive") and "bottom" in got
 
 
+def test_the_ways_to_name_an_app(swiftui, tmp_path):
+    (tmp_path / "바로가기.app").symlink_to(swiftui.path)
+    for name in ("test.computer.swiftui", "SwiftUI", tmp_path / "바로가기.app"):
+        assert 'window "스위프트 시험"' in run("see", name).out, name
+
+
+def test_an_app_rebuilt_while_running_is_flagged(swiftui):
+    assert "running since before" not in swiftui.see().out
+    binary = swiftui.path / "Contents/MacOS/swiftui"
+    built = binary.stat()
+    try:
+        os.utime(binary)
+        assert swiftui.see().out.startswith("running since before this build")
+    finally:
+        os.utime(binary, ns=(built.st_atime_ns, built.st_mtime_ns))
+
+
+def test_a_reader_that_stops_reading_does_not_stop_the_steps(swiftui):
+    subprocess.run(f'uv run "{CLI}" do "{swiftui.path}" see press:더하기 press:더하기 | head -1', shell=True, check=True, capture_output=True, timeout=30)
+    assert len([line for line in swiftui.received() if line.startswith("add")]) == 2
+
+
 class TestThePerson:
     """What must hold for whoever is using the Mac meanwhile."""
+
+    def test_an_app_started_by_a_call_ends_up_behind(self, swiftui, stays):
+        swiftui.quit()
+        assert "started" in swiftui.do("press:더하기").out
+        assert "add 1" in swiftui.log.read_text()
 
     def test_going_to_another_app_stops_it_there(self, swiftui, other):
         front, pointer = desk("front"), desk("pointer")
@@ -226,6 +262,48 @@ class TestThePerson:
         assert int(desk("front")) == other.pid and not _near(desk("pointer"), pointer) and desk("pointer").endswith("up")
         assert "tap" not in swiftui.received()
         desk("activate", front)
+
+    def test_typing_elsewhere_is_not_taken_for_going_to_the_app(self, appkit, stays):
+        typing = subprocess.Popen([str(BUILT / "desk"), "type", "4"])
+        appkit.do(MAIN, "press:나서기", "wait:0.3")
+        typing.wait()
+        assert "step forward" in appkit.received()
+
+    def test_the_person_is_given_a_pause_but_not_forever(self, swiftui, stays):
+        """Two seconds of typing are waited out; typing that goes on is not waited for beyond five."""
+        for typing, least, most in ((2, 2.5, 5), (9, 4.5, 8)):
+            began = time.monotonic()
+            person = subprocess.Popen([str(BUILT / "desk"), "type", str(typing)])
+            process = subprocess.Popen(["uv", "run", str(CLI), "do", str(swiftui.path), "front"], stdout=subprocess.PIPE)
+            wait_until(lambda: "active" in swiftui.received(), 15)
+            assert least < time.monotonic() - began < most
+            process.communicate(timeout=20)
+            person.wait()
+
+    def test_going_elsewhere_while_a_key_is_held_lets_it_go(self, swiftui, other):
+        front = desk("front")
+        process = subprocess.Popen(["uv", "run", str(CLI), "do", str(swiftui.path), "press:키 받을 준비", "hold:space=5"], stdout=subprocess.PIPE, text=True)
+        wait_until(lambda: any(line.startswith("key down") for line in swiftui.received()))
+        desk("activate", other.pid)
+        out = process.communicate(timeout=20)[0]
+        assert process.returncode == 1 and "the user switched to other" in out
+        wait_until(lambda: any(line.startswith("key up") for line in swiftui.received()), 3)
+        assert not any(line.startswith("event") for line in other.received())
+        desk("activate", front)
+
+    def test_a_password_window_stops_the_call(self, swiftui):
+        """macOS asks for a password in the middle of the call. It is withdrawn again without an answer."""
+        swiftui.settled()
+        process = subprocess.Popen(["uv", "run", str(CLI), "do", str(swiftui.path), "wait:4", "press:더하기"], stdout=subprocess.PIPE, text=True)
+        time.sleep(1)
+        asking = subprocess.Popen(["osascript", "-e", 'do shell script "true" with prompt "computer 스킬 시험" with administrator privileges'], stderr=subprocess.DEVNULL)
+        try:
+            out = process.communicate(timeout=20)[0]
+            assert run("do", "com.apple.SecurityAgent", "press:취소").status in (1, 3)
+        finally:
+            asking.kill()
+        assert process.returncode == 1 and "a macOS permission window is open (" in out and "computer 스킬 시험" in out and "it needs the person" in out, out
+        assert not any(line.startswith("add") for line in swiftui.received())
 
     def test_a_failure_puts_things_back(self, swiftui, stays):
         out = swiftui.do("hover:올려 보기", "press:없는 것", status=1).out
@@ -249,3 +327,7 @@ class TestThePerson:
         done = run("do", swiftui.path, "hover:올려 보기", "wait:8", "wait:9", "press:더하기")
         assert done.status == 4 and "stopped during step 3 of 4" in done.out, done
         assert not any(line.startswith("add") for line in swiftui.received())
+
+    def test_the_limit_is_reported_as_such_in_the_middle_of_input(self, swiftui, stays):
+        done = run("do", swiftui.path, "front", "wait:8", "longpress:길게=10", "press:더하기")
+        assert done.status == 4 and "stopped during step 3 of 4" in done.out and "FAILED" not in done.out and "is in front again" in done.out, done

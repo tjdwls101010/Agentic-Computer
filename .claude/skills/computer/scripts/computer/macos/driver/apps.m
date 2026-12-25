@@ -50,7 +50,7 @@ Reply *LocateApp(NSString *name) {
 }
 
 Reply *LaunchApp(NSString *path) {
-    pid_t before = FrontmostPid();
+    NoteLaunch(FrontmostPid());
     NSWorkspaceOpenConfiguration *options = [NSWorkspaceOpenConfiguration configuration];
     options.activates = NO;
     options.addsToRecentItems = NO;
@@ -66,11 +66,6 @@ Reply *LaunchApp(NSString *path) {
     if (!started) return Failure(problem);
     for (int i = 0; i < 200 && !started.finishedLaunching && !started.terminated; i++) usleep(50000);
     if (started.terminated) return Failure(@"it quit while starting");
-    // Some apps put themselves in front when they start, whatever they were asked.
-    if (before != started.processIdentifier && FrontmostPid() == started.processIdentifier) {
-        Element previous = CFBridgingRelease(AXUIElementCreateApplication(before));
-        AXUIElementSetAttributeValue(REF(previous), kAXFrontmostAttribute, kCFBooleanTrue);
-    }
     return @{@"app": Facts(started)};
 }
 

@@ -35,19 +35,19 @@ def _named(nodes: list[Node], wanted: str) -> list[Node]:
 
 
 def _matches(view: View, selector: str) -> tuple[list[Node], int]:
-    nodes = [node for node in view.nodes if node.role not in ("ValueIndicator", "Column") and not (node.role == "Window" and not node.parent)]
+    nodes = [node for node in view.nodes if node.shown]
     # The whole text first: a name may itself contain a colon or end in #2.
     if found := _named(nodes, plain(selector)):
         return found, 0
     text, number = _split_number(selector)
-    if number and (found := _named(nodes, plain(text))):
-        return found, number
     role, colon, name = text.partition(":")
     of_role = [node for node in nodes if node.role.casefold() == role.strip().casefold()]
+    if number and (found := _named(nodes, plain(text))) and (number <= len(found) or not of_role):
+        return found, number
     if colon and of_role:
         return _named(of_role, plain(name)), number
     if number and not colon:
-        return [node for node in of_role if node.shown], number
+        return of_role, number
     return [], number
 
 
@@ -126,7 +126,8 @@ def find_menu_item(bar: tuple[Element, ...], path: list[str]) -> Element:
         hit = next((i for i in level if plain(bar[i].name) == plain(title)), None)
         if hit is None:
             names = " | ".join(bar[i].name for i in level)
-            raise Refused(f'no menu item is called "{title}"' + (f' in "{item.name}"' if item else "") + f"; there: {names or 'nothing'}")
+            # Titles inside a menu can differ while the app is behind; the menus themselves do not.
+            raise (NotFound if item else Refused)(f'no menu item is called "{title}"' + (f' in "{item.name}"' if item else "") + f"; there: {names or 'nothing'}")
         item = bar[hit]
         start = hit + 1
         end = next((i for i in range(start, end) if bar[i].depth <= depth), end)

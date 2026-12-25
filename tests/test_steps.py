@@ -7,7 +7,7 @@ import pytest
 
 from cli import parse_step
 from computer import steps
-from computer.macos import Back, OutOfTime
+from computer.macos import Back, OutOfTime, Picture
 from fake_mac import App, FakeMac, Refused, el
 
 
@@ -61,6 +61,11 @@ class TestNames:
         assert do(mac, "window:무제", "press:저장")[0] == 0
         assert mac.done("press") == [("press", 7)]
 
+    @pytest.mark.parametrize("shown, written", [("Wi\u2011Fi", "Wi-Fi"), ("Don\u2019t Save", "Don't Save"), ("\u200e7\u200e+\u200e8", "7+8"), ("1\u00a0024", "1 024")])
+    def test_what_looks_the_same_is_the_same_name(self, mac_with, shown, written):
+        mac = mac_with(button(shown, id=7))
+        assert do(mac, f"press:{written}", f"wait:{written}")[0] == 0 and mac.done("press") == [("press", 7)]
+
     def test_several_of_a_name_are_numbered_in_the_order_see_prints(self, mac_with):
         mac = mac_with(el("Group", "위", button("삭제", id=1)), el("Group", "아래", button("삭제", id=2)))
         status, out = do(mac, "press:삭제")
@@ -91,6 +96,29 @@ class TestNames:
         assert see(mac)[1].count("항목 1") == 1 and 'Row "항목 1"' in see(mac)[1]
         do(mac, "press:항목 2")
         assert mac.done("select") == [("select", 9)]
+
+    def test_a_row_of_an_older_table_goes_by_the_field_that_holds_its_text(self, mac_with):
+        mac = mac_with(el("Table", "", el("Row", "", el("TextField", "", value="Default"), id=8), el("Row", "", el("TextField", "", value="둘"), el("TextField", "", value="2 KB"), id=9)))
+        out = see(mac)[1]
+        assert 'Row "Default"' in out and "TextField#1 = 둘" in out and out.count("Default") == 1
+        do(mac, "press:default")
+        assert mac.done("select") == [("select", 8)]
+
+    def test_numbers_count_only_what_see_prints(self, mac_with):
+        """The cell and the caption inside go by the same name as what holds them, and are not printed."""
+        mac = mac_with(el("Group", "상세", el("Cell", "", el("text", "상세")), id=1), el("Group", "상세", el("Cell", "", el("text", "상세")), id=2), button("저장", id=3), el("Button", "저장하기", el("text", "저장하기")), el("text", "저장하기", id=4))
+        do(mac, "click:상세#2", "click:text:저장하기")
+        assert [call[2] for call in mac.done("point")] == [[2], [4]]
+
+    def test_a_control_named_like_a_role_does_not_hide_the_nameless_ones(self, mac_with):
+        mac = mac_with(button("Link", id=1), el("Link", id=2, can=("press",)), el("Link", id=3, can=("press",)))
+        do(mac, "press:Link", "press:Link#2")
+        assert mac.done("press") == [("press", 1), ("press", 3)]
+
+    def test_a_long_name_can_be_given_back_as_it_is_printed(self, mac_with):
+        mac = mac_with(button("긴" * 100, id=1))
+        printed = see(mac)[1].split('"')[3]
+        assert len(printed) < 90 and do(mac, f"press:{printed}")[0] == 0
 
     def test_another_window_is_named_but_not_touched(self, mac_with):
         mac = mac_with(button("여기"))
@@ -156,6 +184,15 @@ class TestRoutes:
         assert do(undo, "menu:편집 > 실행 취소")[0] == 0
         assert undo.done("press", "front") == [("front",), ("press", 70)]
 
+    def test_a_title_that_only_an_active_app_shows_is_found_in_front(self, undo):
+        """Grapher's View menu says Show Toolbar behind and Hide Toolbar in front."""
+        undo.on["front"] = lambda: undo.change(71, name="도구 막대 가리기")
+        assert do(undo, "menu:편집 > 도구 막대 가리기")[0] == 0 and undo.done("press") == [("press", 71)]
+
+    def test_no_such_menu_or_a_submenu_fails_without_coming_forward(self, undo):
+        undo.bar += el("MenuBarItem", "파일", el("Menu", "", el("MenuItem", "최근 사용", el("Menu", "", el("MenuItem", "하나")))))
+        assert do(undo, "menu:없음 > 하나")[0] == 1 and "하나" in do(undo, "menu:파일 > 최근 사용")[1] and not undo.done("front")
+
     def test_part_of_a_menu_title_chooses_nothing(self, undo):
         status, out = do(undo, "menu:편집 > 실행")
         assert status == 1 and not undo.done("press") and "실행 취소 | 찾기…" in out
@@ -165,6 +202,11 @@ class TestRoutes:
         assert undo.done("press", "front", "key") == [("press", 71)]
         do(undo, "key:cmd+z", "key:return")
         assert undo.done("press", "front", "key") == [("press", 71), ("front",), ("key", "z", frozenset({"cmd"}), 0), ("key", "return", frozenset(), 0)]
+
+    def test_the_names_of_one_key_are_one_key(self, undo):
+        undo.bar += el("MenuBarItem", "파일", el("Menu", "", el("MenuItem", "휴지통으로 이동", id=72, shortcut=(frozenset({"cmd"}), "delete"))))
+        do(undo, "key:cmd+backspace", "key:cmd+delete")
+        assert undo.done("press", "front") == [("press", 72), ("press", 72)]
 
     def test_modifiers_reach_the_pointer(self, mac_with):
         mac = mac_with(button("줄", id=1))
@@ -193,6 +235,19 @@ class TestTyping:
         field.on["front"] = lambda: field.change(1, value="글")
         assert do(field, "type:글")[0] == 0 and len(field.done("type")) == 1
 
+    def test_a_password_that_cannot_be_read_back_is_typed_once(self, mac_with):
+        mac = mac_with(el("TextField", "암호", id=1, states=("secure",)))
+        mac.focused_id = 1
+        status, out = do(mac, "type:비밀")
+        assert status == 0 and "not confirmed" in out and len(mac.done("type")) == 1
+
+    def test_the_second_try_does_not_need_the_field_to_take_the_focus_again(self, field):
+        def refuse():
+            raise Refused("no")
+        field.on["focus"] = refuse
+        field.on["type"] = lambda: field.forward and field.change(1, value="글")
+        assert do(field, "type:글")[0] == 0
+
     def test_text_with_a_return_is_never_sent_twice(self, field):
         status, out = do(field, "type:안녕\\n")
         assert status == 0 and "sent, not confirmed" in out and field.done("type") == [("type", "안녕\n", "behind")]
@@ -209,6 +264,14 @@ class TestTyping:
         field.ignores_keys_behind = True
         do(field, "type:안녕\\n", "key:tab")
         assert field.calls.index(("front",)) < field.calls.index(("type", "안녕\n", "front"))
+
+    @pytest.mark.parametrize("focused", [None, 1])
+    def test_such_an_app_comes_forward_for_any_text(self, mac_with, focused):
+        """In a rich text editor nothing would show that the keys were dropped."""
+        mac = mac_with(el("Group", "편집기", id=1))
+        mac.ignores_keys_behind, mac.focused_id = True, focused
+        do(mac, "type:글")
+        assert mac.done("type") == [("type", "글", "front")]
 
     def test_backslashes_can_be_typed(self, field):
         do(field, "type:C:\\\\new\\d")
@@ -246,6 +309,34 @@ class TestSetting:
         assert do(mac, "set:고르기=둘")[0] == 0 and mac.done("press") == [("press", 1), ("press", 3)]
         status, out = do(mac, "set:고르기=셋")
         assert status == 1 and "하나 | 둘" in out and mac.done("cancel") == [("cancel", 4)]
+
+
+    def test_a_popup_whose_menu_opens_apart_from_it(self, mac_with):
+        mac = mac_with(el("MenuButton", "더 보기", id=1))
+        mac.on[1] = lambda: mac.contents[1].extend(el("Menu", "", el("MenuItem", "복제", id=3), id=4))
+        mac.on[3] = lambda: mac.put(el("MenuButton", "더 보기", id=1))
+        assert do(mac, "set:더 보기=복제")[0] == 0 and mac.done("press") == [("press", 1), ("press", 3)]
+
+    def test_a_popup_that_keeps_its_value_is_a_failure(self, mac_with):
+        mac = mac_with(el("PopUpButton", "고르기", id=1, value="하나"))
+        mac.on[1] = lambda: mac.put(el("PopUpButton", "고르기", el("Menu", "", el("MenuItem", "둘", id=3)), id=1, value="하나"))
+        mac.on[3] = lambda: mac.put(el("PopUpButton", "고르기", id=1, value="하나"))
+        status, out = do(mac, "set:고르기=둘")
+        assert status == 1 and "하나" in out
+
+    def test_a_password_is_set_without_a_claim_to_have_read_it(self, mac_with):
+        mac = mac_with(el("TextField", "암호", id=1, states=("secure",)))
+        mac.on[1] = lambda: None
+        assert "not confirmed" in do(mac, "set:암호=비밀")[1]
+
+    def test_focus_tries_behind_then_in_front_then_a_click(self, mac_with):
+        mac = mac_with(el("TextField", "칸", id=1))
+        assert do(mac, "focus:칸")[0] == 0 and not mac.done("front", "point")
+        mac = mac_with(el("TextField", "칸", id=1))
+        mac.focus = lambda element: mac.calls.append(("focus", element))
+        status, out = do(mac, "focus:칸")
+        assert status == 1 and "does not take the focus" in out
+        assert [call[0] for call in mac.calls if call[0] in ("focus", "front", "point")] == ["focus", "front", "focus", "point"]
 
 
 class TestWhatChanged:
@@ -300,6 +391,22 @@ class TestWhatChanged:
         mac = mac_with(button("시작", id=1), button("가"), button("나"))
         mac.on[1] = lambda: mac.later.append((clock.now + 0.25, lambda: mac.change(1, name="멈춤")))
         assert '+ Button "멈춤"' in do(mac, "press:시작")[1]
+
+    def test_a_state_that_is_not_printed_is_no_change(self, mac_with):
+        mac = mac_with(el("Cell", "칸", id=2), button("가", id=1))
+        mac.on[1] = lambda: mac.change(2, states=("focused",))
+        assert "no change" in do(mac, "press:가")[1]
+
+    def test_what_see_has_shown_is_not_the_next_steps_doing(self, mac_with):
+        mac = mac_with(el("text", "느린", id=2), button("가", id=1), button("나"))
+        lines = []
+
+        def say(line):
+            lines.append(line)
+            if line.startswith("press:가"):  # that step is over
+                mac.change(2, name="빠른")
+        steps.do("앱", [parse_step(text) for text in ("press:가", "see:빠른", "press:나")], say, mac)
+        assert '  text "빠른"' in lines and "- text" not in "".join(lines)
 
     def test_still_changing_is_said(self, mac_with, clock):
         mac = mac_with(el("text", "0", id=2), button("시작", id=1))
@@ -427,6 +534,31 @@ class TestTheCall:
         assert do(mac, "window:처음", "press:새 창", "press:새 단추")[0] == 0 and mac.done("press") == [("press", 1), ("press", 2)]
 
 
+    def test_a_chosen_window_that_closes_gives_way_to_the_apps_own(self, mac_with):
+        mac = mac_with(button("여기", id=1), title="처음")
+        mac.windows[2] = "둘째"
+        mac.put(button("닫기", id=2), window=2)
+        mac.on[2] = lambda: mac.windows.pop(2)
+        assert do(mac, "window:둘째", "press:닫기", "press:여기")[0] == 0 and mac.done("press") == [("press", 2), ("press", 1)]
+
+    def test_windows_of_the_same_title_are_numbered(self, mac_with):
+        mac = mac_with(title="무제")
+        mac.windows[2] = "무제"
+        mac.put(button("둘째 것", id=2), window=2)
+        assert "add #N" in do(mac, "window:무제")[1]
+        assert do(mac, "window:무제#2", "press:둘째 것")[0] == 0
+
+    def test_a_window_on_another_desktop_space_is_mentioned(self, mac_with):
+        mac = mac_with(elsewhere=True)
+        mac.windows.clear()
+        assert "has one on another" in see(mac)[1]
+
+    def test_going_to_another_app_is_told_apart_from_going_back(self, mac_with):
+        mac = mac_with(button("가"))
+        mac.back = lambda: Back(2.0, "사파리", moved_on=True)
+        assert "사파리 had come to the front since, so nothing was put back" in do(mac, "front")[1]
+
+
 class TestTheRest:
     def test_scrolling_by_a_page_and_to_the_end(self, mac_with):
         mac = mac_with(el("ScrollArea", "작은", button("가"), id=1, frame=(0, 0, 50, 50)), el("ScrollArea", "", button("나"), id=2, frame=(0, 0, 500, 500)))
@@ -459,7 +591,10 @@ class TestTheRest:
     def test_a_capture_says_how_to_turn_a_point_in_it_into_one_in_the_window(self, mac_with, tmp_path):
         mac = mac_with()
         assert "divide by 2" in do(mac, f"shot:{tmp_path}/a.png")[1]
-        assert do(mac, f"shot:{tmp_path}/none/a.png")[0] == 1 and len(mac.done("capture")) == 1
+        mac.capture = lambda path: Picture(1200, 800, 2.0, -10, 0, 1)
+        assert "add -10,0" in do(mac, f"shot:{tmp_path}/a.png")[1] and "1 menu or popover windows could not be captured" in do(mac, f"shot:{tmp_path}/a.png")[1]
+        mac = mac_with()
+        assert do(mac, f"shot:{tmp_path}/none/a.png")[0] == 1 and not mac.done("capture")
 
     def test_dropping_needs_the_file(self, mac_with, tmp_path):
         mac = mac_with(el("Group", "곳", id=1))

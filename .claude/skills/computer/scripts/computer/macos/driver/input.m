@@ -31,7 +31,7 @@ static NSString *SendKey(CGKeyCode code, NSString *text, CGEventFlags flags, BOO
 /// Typing into an app that is in front waits for the person like any other real input.
 static NSString *ReadyForKeys(void) {
     NoteAction();
-    return FrontmostPid() == TargetPid ? BringForward(nil) : nil;
+    return WaitIfInFront();
 }
 
 Reply *TypeText(NSString *text) {
@@ -76,6 +76,15 @@ static pid_t OwnerAt(CGPoint at, Element *hit) {
         if ([each[@"kCGWindowAlpha"] doubleValue] > 0 && CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)each[@"kCGWindowBounds"], &bounds) && CGRectContainsPoint(bounds, at)) return [each[@"kCGWindowOwnerPID"] intValue];
     }
     return 0;
+}
+
+BOOL PointerIsOverTargetOrDock(void) {
+    CGEventRef here = CGEventCreate(NULL);
+    CGPoint at = CGEventGetLocation(here);
+    CFRelease(here);
+    Element hit;
+    pid_t owner = OwnerAt(at, &hit);
+    return owner == TargetPid || [[NSRunningApplication runningApplicationWithProcessIdentifier:owner].bundleIdentifier isEqual:@"com.apple.dock"];
 }
 
 /// Why the pointer would not land on what was named, or nil when it would.
@@ -180,6 +189,7 @@ Reply *PointerAction(NSDictionary *request) {
     }
     CGPoint first = points[0].pointValue;
     if ((why = MoveTo(first, flags))) return Failure(why);
+    if ([kind isEqual:@"hover"]) return Sent(nil);
     // The app may have reacted to the pointer arriving.
     if ((why = Miss(places[0], first))) return Failure(why);
     if ([kind isEqual:@"click"]) why = Click(first, NO, 1, 0, flags);
@@ -228,11 +238,13 @@ Reply *TurnWheel(NSDictionary *request) {
     }
     if (source) {
         usleep(100000); // the last ones are still on their way
-        CFMachPortInvalidate(tap);
-        CFRunLoopRemoveSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+        dispatch_sync(dispatch_get_main_queue(), ^{
+            CFMachPortInvalidate(tap);
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, kCFRunLoopCommonModes);
+        });
         CFRelease(source);
-        CFRelease(tap);
     }
+    if (tap) CFRelease(tap);
     return Sent(why);
 }
 
@@ -292,7 +304,7 @@ Reply *DropFile(NSDictionary *request) {
     why = Pause(0.15) ?: MoveTo(from, 0) ?: Mouse(kCGEventLeftMouseDown, from, 1, 0) ?: Pause(0.06);
     for (int i = 1; i <= 15 && !why; i++) why = Mouse(kCGEventLeftMouseDragged, CGPointMake(from.x + (to.x - from.x) * i / 15, to.y), 1, 0);
     if (!why) why = Pause(0.2) ?: Mouse(kCGEventLeftMouseDragged, CGPointMake(to.x + 1, to.y), 1, 0) ?: Pause(0.08) ?: Mouse(kCGEventLeftMouseUp, CGPointMake(to.x + 1, to.y), 1, 0);
-    BOOL finished = dispatch_semaphore_wait(over, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0;
+    BOOL finished = dispatch_semaphore_wait(over, dispatch_time(DISPATCH_TIME_NOW, (why ? 0 : 3) * NSEC_PER_SEC)) == 0;
     dispatch_sync(dispatch_get_main_queue(), ^{ [panel orderOut:nil]; });
     if (why) return Failure(why);
     return finished && operation != NSDragOperationNone ? @{@"sent": @YES} : Failure(@"the app did not take the file there");
