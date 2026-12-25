@@ -1,0 +1,21 @@
+# 참고용 외부 저장소와 받아 둔 electron
+.tmp/
+
+# macOS
+.DS_Store
+
+# 로컬 세션 기록으로 향하는 심볼릭 링크 (기기 고유 절대경로)
+.claude/histories
+
+# 로컬 세션 상태와 설정
+.claude/.cc-writes/
+.claude/settings.local.json
+
+# 작업자 실행 기록
+.delegate-runs/
+
+# 스킬이 컴파일한 도우미
+.claude/skills/computer/data/
+
+# Python
+__pycache__/
