@@ -66,7 +66,7 @@ All steps are checked before the first one runs. An app that is not running is s
 
 Output: per step a line "step -> what was done (seconds)" and below it the elements that went (-) and came (+), or "now showing:" with the new content; "still changing" when it had not settled within 1.2 s. "sent, not confirmed" and "the app did not answer" mean it may have worked: the changes tell. The first step that fails ends the call, with the reason and the names there are.
 
-The app stays behind the others. Steps that cannot work there (the pointer, shortcuts without a menu item, drawn controls) bring it forward for the rest of the call: after up to 5 s of waiting for a pause in the user's own input, for 15 s at most, waits included. Then the user's app and pointer are put back, also after a failure. If the user goes to another app meanwhile, the call fails there and nothing is put back.
+The app stays behind the others. Steps that cannot work there (the pointer, shortcuts without a menu item, drawn controls, keys and text in Electron apps) bring it forward for the rest of the call: after up to 5 s of waiting for a pause in the user's own input, for 15 s at most, waits included. Then the user's app and pointer are put back, also after a failure. If the user goes to another app meanwhile, the call fails there and nothing is put back.
 macOS password and permission windows are reported, never pressed.
 
 Exit: 0 all steps ran, 1 a step failed, 2 bad arguments and nothing was run, 3 no such app, several by that name, or no permission or helper (stderr says what to do), 4 stopped after 15 s in front, 130 or 143 interrupted."""

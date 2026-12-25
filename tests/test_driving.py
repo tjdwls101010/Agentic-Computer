@@ -331,6 +331,16 @@ class TestThePerson:
         if status:
             assert process.returncode == status and "stopped during step 1 of 2" in out and "step 2 did not run" in out, out
 
+    def test_being_stopped_while_the_app_is_on_its_way_forward(self, swiftui, stays):
+        front = desk("front")
+        for moment in range(8):
+            process = subprocess.Popen(["uv", "run", str(CLI), "do", str(swiftui.path), "front", "hover:그리기", "wait:5"], stdout=subprocess.DEVNULL)
+            time.sleep(0.15 + moment * 0.04)
+            process.terminate()
+            process.wait(20)
+            time.sleep(0.3)
+            assert desk("front") == front, moment
+
     def test_fifteen_seconds_in_front_are_the_most(self, swiftui, stays):
         done = run("do", swiftui.path, "hover:올려 보기", "wait:8", "wait:9", "press:더하기")
         assert done.status == 4 and "stopped during step 3 of 4" in done.out, done

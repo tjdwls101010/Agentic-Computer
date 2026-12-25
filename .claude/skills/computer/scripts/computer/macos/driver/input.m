@@ -30,8 +30,9 @@ static NSString *SendKey(CGKeyCode code, NSString *text, CGEventFlags flags, BOO
 
 /// Typing into an app that is in front waits for the person like any other real input.
 static NSString *ReadyForKeys(void) {
-    NoteAction();
-    return WaitIfInFront();
+    NSString *why = WaitIfInFront();
+    if (!why) NoteAction(); // not before, or the person's own way to the app would count as the app's
+    return why;
 }
 
 Reply *TypeText(NSString *text) {

@@ -16,7 +16,9 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static atomic_bool givingUp;
 static atomic_bool arriving; // the app is being brought forward right now
 static Hold hold;
-static BOOL movedOn;         // the person went to another app; from then on nothing is put back
+static BOOL landed;          // the app was seen in front since it is to be held there; before that it can still be on its way
+static BOOL waited;          // the person was given their pause; one call waits once
+static NSString *movedOn;    // the app the person went to; from then on nothing is put back
 static pid_t personsApp;     // what to put back; 0 when the target was in front by the person's own choice
 static double since;
 static pid_t lastOther;      // the app last seen in front while the target was behind
@@ -79,6 +81,7 @@ static void EndLimit(void) {
 
 static void HoldInFront(pid_t putBack) {
     hold = InFront;
+    landed = NO;
     personsApp = putBack;
     since = Now();
     EndLimit();
@@ -113,13 +116,17 @@ static NSString *Check(void) {
             lastOther = 0;
         } else if (hold == PointerOnly && now == TargetPid) {
             HoldInFront(personsApp); // it came forward for what was dropped on it
-        } else if ((hold == PointerOnly && now != personsApp) || (hold == InFront && now != TargetPid)) {
-            if (hold == InFront && kill(TargetPid, 0) != 0) return @"the app quit";
-            movedOn = YES;
-            return [NSString stringWithFormat:@"the user switched to %@", NameOfPid(now)];
+        } else if (hold == InFront && now == TargetPid) {
+            landed = YES;
+        } else if (hold == InFront && kill(TargetPid, 0) != 0) {
+            return @"the app quit";
+        } else if (hold != Behind && now != personsApp) {
+            movedOn = NameOfPid(now);
+        } else if (hold == InFront && landed) {
+            movedOn = NameOfPid(now);
         }
     }
-    return GivingUp() ? @"stopped" : movedOn ? @"the user switched to another app" : nil;
+    return GivingUp() ? @"stopped" : movedOn ? [@"the user switched to " stringByAppendingString:movedOn] : nil;
 }
 
 /// Lets go of whatever is still pressed. A button or key left down would act on the next thing the person touches.
@@ -165,10 +172,12 @@ void NoticeArrival(void) {
 static NSString *AfterAPause(BOOL (^needed)(void), void (^take)(void)) {
     pthread_mutex_lock(&lock);
     NSString *why = Check();
-    BOOL wait = !why && hold == Behind && needed();
+    // Also when the app came forward by itself: the person may still be typing.
+    BOOL wait = !why && !waited && (hold != Behind || needed());
     pthread_mutex_unlock(&lock);
     if (wait) WaitForAPause();
     pthread_mutex_lock(&lock);
+    if (wait) waited = YES;
     why = Check(); // the person may have used the pause to go elsewhere
     if (!why && needed()) take();
     pthread_mutex_unlock(&lock);
@@ -207,21 +216,21 @@ NSString *BringForward(Element window) {
         // macOS counts the app as in front before the app itself has taken notice, and until then it can swallow a click.
         for (double end = Now() + 0.5; Now() < end && !GivingUp() && ![Attribute(TargetApp(), @"AXFrontmost") isEqual:@YES];) usleep(20000);
     }
-    if (window && ![window isEqual:raised] && !GivingUp()) {
+    BOOL raise = window && ![window isEqual:raised] && !GivingUp();
+    if (raise) {
         AXUIElementSetMessagingTimeout(REF(window), 0.5);
         AXUIElementPerformAction(REF(window), kAXRaiseAction);
         AXUIElementSetAttributeValue(REF(window), kAXMainAttribute, kCFBooleanTrue);
         AXUIElementSetMessagingTimeout(REF(window), 0);
         raised = window;
-        bring = YES;
     }
-    if (bring && !GivingUp()) usleep(120000);
+    if ((bring || raise) && !GivingUp()) usleep(120000);
     pthread_mutex_lock(&lock);
-    if (GivingUp()) {
-        why = @"stopped";
-    } else if (bring && FrontmostPid() != TargetPid) {
+    why = Check();
+    if (!why && !landed) {
         why = @"could not bring the app forward";
         hold = Behind;
+        personsApp = 0;
         lastOther = 0;
         EndLimit();
     }
@@ -286,12 +295,13 @@ Reply *GoBack(void) {
         if (!movedOn) PutInFront(personsApp, NO);
         reply[@"in_front_for"] = @(Now() - since);
         reply[@"front_now"] = NameOfPid(FrontmostPid());
-        reply[@"moved_on"] = @(movedOn);
+        reply[@"moved_on"] = @(movedOn != nil);
     } else if (personsApp && FrontmostPid() == getpid()) {
         PutInFront(personsApp, NO);
     }
     hold = Behind;
-    pointerTaken = movedOn = NO;
+    pointerTaken = landed = waited = NO;
+    movedOn = nil;
     personsApp = 0;
     lastOther = 0;
     pthread_mutex_unlock(&lock);
